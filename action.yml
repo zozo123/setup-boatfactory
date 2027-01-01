@@ -1,0 +1,93 @@
+name: setup-boatfactory
+description: Install the boatfactory CLI (Boat factory is your low-maintenance, affordable BFF) on Linux, macOS and Windows runners, checked against the release checksums.
+author: Yossi Eliaz
+branding:
+  icon: package
+  color: blue
+inputs:
+  version:
+    description: Release to install, for example v12.3.0 or 12.3.0. The default, latest, installs the latest release.
+    required: false
+    default: latest
+outputs:
+  version:
+    description: The installed version, for example boatfactory v12.3.0.
+    value: ${{ steps.unix.outputs.version || steps.windows.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - name: Install boatfactory (Linux, macOS)
+      id: unix
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        BF_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;; esac
+        case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) echo "Unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac
+        if [ "$os" = darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
+        asset="boatfactory-$os-$arch"
+        base=https://github.com/zozo123/boat-factory/releases
+        if [ "$BF_VERSION" = latest ] || [ -z "$BF_VERSION" ]; then
+          url="$base/latest/download"
+        else
+          case "$BF_VERSION" in v*) tag="$BF_VERSION" ;; *) tag="v$BF_VERSION" ;; esac
+          url="$base/download/$tag"
+        fi
+        dir="$HOME/.local/bin"
+        mkdir -p "$dir"
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL --retry 3 "$url/$asset" -o "$tmp/boatfactory"
+        curl -fsSL --retry 3 "$url/checksums.txt" -o "$tmp/checksums.txt"
+        expected=$(awk -v a="$asset" '$2 == a {print $1}' "$tmp/checksums.txt")
+        if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$tmp/boatfactory"); else sum=$(shasum -a 256 "$tmp/boatfactory"); fi
+        if [ -z "$expected" ] || [ "$expected" != "${sum%% *}" ]; then
+          echo "Checksum verification failed for $asset; nothing was installed." >&2
+          exit 1
+        fi
+        install -m 755 "$tmp/boatfactory" "$dir/boatfactory"
+        echo "$dir" >> "$GITHUB_PATH"
+        version=$("$dir/boatfactory" version)
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Installed $version to $dir/boatfactory"
+
+    - name: Install boatfactory (Windows)
+      id: windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BF_VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        $cpu = "$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+        switch ($cpu) {
+          'X64' { $arch = 'amd64' }
+          'Arm64' { $arch = 'arm64' }
+          default { throw "Unsupported CPU: $cpu" }
+        }
+        $asset = "boatfactory-windows-$arch.exe"
+        $base = 'https://github.com/zozo123/boat-factory/releases'
+        if ([string]::IsNullOrWhiteSpace($env:BF_VERSION) -or $env:BF_VERSION -eq 'latest') {
+          $url = "$base/latest/download"
+        } else {
+          $tag = if ($env:BF_VERSION.StartsWith('v')) { $env:BF_VERSION } else { "v$($env:BF_VERSION)" }
+          $url = "$base/download/$tag"
+        }
+        $dir = Join-Path $env:RUNNER_TEMP 'boatfactory-bin'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $exe = Join-Path $dir 'boatfactory.exe'
+        Invoke-WebRequest -UseBasicParsing "$url/$asset" -OutFile $exe
+        $sums = "$(Invoke-RestMethod -Uri "$url/checksums.txt")"
+        $expected = @($sums -split '\r?\n' | ForEach-Object {
+          $f = $_ -split '\s+'
+          if ($f.Count -ge 2 -and $f[1] -ceq $asset) { $f[0] }
+        })
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+        if ($expected.Count -ne 1 -or $expected[0] -ine $actual) { throw "Checksum verification failed for $asset; nothing was installed." }
+        Add-Content -Path $env:GITHUB_PATH -Value $dir
+        $version = "$(& $exe version)".Trim()
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+        Write-Host "Installed $version to $exe"
