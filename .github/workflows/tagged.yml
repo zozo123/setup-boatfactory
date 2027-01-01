@@ -1,0 +1,21 @@
+name: tagged
+
+# Checks the published v1 tag the way a user workflow calls it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  use-v1:
+    name: Use @v1 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: zozo123/setup-boatfactory@v1
+      - shell: bash
+        run: boatfactory version
